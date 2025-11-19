@@ -2,6 +2,7 @@ import torch
 from torch.utils.data import TensorDataset, DataLoader
 import torch.nn as nn
 import torch.nn.functional as F
+from sklearn.metrics import r2_score
 
 class MLP(nn.Module):
     def __init__(self, inp, out, hid=1024, drop=0.2):
@@ -38,3 +39,60 @@ test_loader  = DataLoader(TensorDataset(test_fmri,  y_test),  batch_size=128, sh
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = MLP(train_fmri.shape[1], y_train.shape[1], hid=1024, drop=0.2).to(device)
 opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+
+EPOCHS = 1000
+
+for epoch in range(1, EPOCHS + 1):
+    # train
+    model.train()
+    running_train_loss = 0.0
+    for xb, yb in train_loader:
+        xb = xb.to(device)
+        yb = yb.to(device)
+
+        pred = model(xb)
+        loss = F.mse_loss(pred, yb)
+
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+        running_train_loss += loss.item() * xb.size(0)
+
+    avg_train_loss = running_train_loss / len(train_loader.dataset)
+
+    # eval
+    model.eval()
+    running_val_loss = 0.0
+    all_pred = []
+    all_true = []
+    with torch.no_grad():
+        for xb, yb in test_loader:
+            xb = xb.to(device)
+            yb = yb.to(device)
+
+            pred = model(xb)
+            loss = F.mse_loss(pred, yb)
+            running_val_loss += loss.item() * xb.size(0)
+
+            all_pred.append(pred.cpu())
+            all_true.append(yb.cpu())
+
+    avg_val_loss = running_val_loss / len(test_loader.dataset)
+    P = torch.cat(all_pred, dim=0)
+    T = torch.cat(all_true, dim=0)
+
+    # R^2 over flattened latents (optional, but nice)
+    r2 = r2_score(T.numpy(), P.numpy(), multioutput='variance_weighted')
+
+    print(f"Epoch {epoch:02d} | Train MSE: {avg_train_loss:.6f} | "
+          f"Val MSE: {avg_val_loss:.6f} | Val R2: {r2:.4f}")
+
+# ---------- Save model + normalization ----------
+state = {
+    "model_state_dict": model.state_dict(),
+    "train_mean": train_mean,
+    "train_std": train_std,
+}
+torch.save(state, "models/fmri_to_latent_mlp.pth")
+print("Saved model to models/fmri_to_latent_mlp.pth")
